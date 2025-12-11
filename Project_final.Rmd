@@ -1,0 +1,830 @@
+---
+title: "Project Code Final"
+author: "Sanana Mwanawina"
+date: "2023-09-24"
+output: html_document
+---
+
+```{r}
+library(ggplot2)
+library(readxl)
+library(patchwork)
+library(dplyr)
+library(stringr)
+library(glmnet)
+library(ROCR)
+library(pROC)
+library(corrplot)
+library(kableExtra) 
+library(broom)
+library(glmnet)
+library(caret)
+library(ROCR)
+library(pROC)
+library(class)
+library(ggplot2)
+library(randomForest)
+library(ranger)
+library(tidyverse)
+library(ISLR)
+library(GGally)
+library(dplyr)
+library(boot)
+
+```
+
+
+```{r}
+# Reading in datasets
+
+data <- read_excel("final_dataset.xlsx") # main dataset
+data2 <- read_excel("Throughout_Tracking_All_Cohorts_NBT_Race_Matric.xlsx") # second analysis
+
+# Adding a binary outcome variable
+data$Binary_outcome <- 0
+data$Binary_outcome <- replace(data$Binary_outcome, 
+                               data$outcome == "min", 1)
+
+# Converting G12 Math to be numeric
+data$`Math Grd12 Fin Rslt` <- as.numeric(data$`Math Grd12 Fin Rslt`)
+data$FPS2 <- as.numeric(data$FPS2)
+data$FPS1 <- as.numeric(data$FPS1)
+data$`Entrance Year` <- as.numeric(data$`Entrance Year`)
+
+# Filtering unnecessary years
+#data <- data %>% filter(`Entrance Year` > 2013)
+data <- data %>% filter(`Entrance Year` < 2021)
+
+# Adding a binary disadv variable
+data$disadv <- 0
+data$disadv <- replace(data$disadv, data$FPS2 < 660, 1)
+
+```
+
+```{r}
+# Removing FPS scores below 550
+dataFPS <- data %>% filter(FPS2 > 549)
+
+# Removing years when disadv was not used and FPS was not out of 800
+
+dataFPS <- dataFPS %>% filter(`Entrance Year` >= 2016)
+dataFPS <- dataFPS %>% filter(FPS2 <= 800)
+
+# General numbers
+count_disadv <- sum(dataFPS$disadv == 1)
+count_adv    <- sum(dataFPS$disadv == 0)
+
+prop_disadv <- (count_disadv/nrow(dataFPS)) * 100
+prop_adv    <- (count_adv/nrow(dataFPS)) * 100
+
+# Getting proportions
+grads_disadv <- as.numeric(dataFPS %>% filter(disadv == 1) %>% summarize(percentage = mean(Binary_outcome == 1) * 100))
+grads_adv    <- as.numeric(dataFPS %>% filter(disadv == 0) %>% summarize(percentage = mean(Binary_outcome == 1) * 100))
+
+dataframeFPS <- data.frame(ValueFPS = dataFPS$FPS2)
+
+dataframeFPS <- data.frame(FPS = dataFPS$FPS2)  # Example data
+intervals <- seq(540, 800, by = 20)
+dataframeFPS$interval <- cut(dataframeFPS$FPS, breaks = intervals, include.lowest = TRUE, right = FALSE)
+
+# Count observations in each interval
+interval_counts <- dataframeFPS %>% 
+  group_by(interval) %>% 
+  summarise(count = n())
+
+# Create the bar plot
+ggplot(interval_counts, aes(x = interval, y = count)) +
+  geom_bar(stat = "identity", fill = "thistle") +
+  geom_text(aes(label = count), vjust = -0.5, size = 3) +
+  labs(x = "FPS Band", y = "Number of Students", 
+       title = "Number of Admitted Students in FPS bands") +
+  theme_minimal()
+
+```
+
+```{r}
+
+```
+
+
+```{r}
+
+factor <- data %>%
+  filter(!is.na(`Entrance Year`), !is.na(`Population Group`), !is.na(`outcome`)) %>%  # Filter out rows non-graduates
+  mutate(disadv = recode(disadv, "0" = "No disadvantage", "1" = "Disadvantage")) %>%
+  group_by(disadv) %>%
+  summarise(
+    Total_People = n(),
+    Min_Count = sum(outcome == "min")
+  )
+
+factor <- factor %>%
+  mutate(factor_grads = (Min_Count  / Total_People) * 100)
+
+ggplot(factor, aes(x = disadv)) +
+  geom_bar(aes(y = Total_People, fill = "Total People"), stat = "identity", position = "dodge", width = 0.7) +
+  geom_bar(aes(y = Min_Count, fill = "Min Count"), stat = "identity", position = "dodge", width = 0.5) +
+  labs(
+    title = "Proportion of Graduates Per Disadvantage Group",
+    x = "Disadvantage Factor Group",
+    y = "Number of Admitted Students",
+    fill = "Key"
+  ) +
+  scale_fill_manual(
+    values = c("Total People" = "thistle", "Min Count" = "khaki1"),
+    breaks = c("Total People", "Min Count"),  # Specify the breaks for the legend
+    labels = c("Number of graduates", "Proportion of minimum time graduates")  # Specify custom legend labels
+  ) +
+  geom_text(aes(y = Min_Count + 1, label = paste0(sprintf("%.2f", factor_grads), "%")), color = "red", size = 3) +  # Include "%" in label
+  theme_minimal()
+
+```
+
+
+
+
+```{r}
+# EDA on Matric and NBTS
+
+dataMATH <- data %>% filter(!is.na(`Math Grd12 Fin Rslt`))
+
+result_bands <- c(0, 50, 60, 70, 80, 90, 100)
+
+# Create a new column with result bands
+my_data <- dataMATH %>%
+  mutate(Result_Band = cut(
+    `Math Grd12 Fin Rslt`,
+    breaks = result_bands,
+    labels = c("0-50", "50-60", "60-70", "70-80", "80-90", "90-100"),
+    include.lowest = TRUE
+  ))
+
+# Calculate proportions of on-time graduates for each group
+proportions <- my_data %>%
+  group_by(Result_Band) %>%
+  summarize(Proportion = mean(Binary_outcome == 1, na.rm = TRUE))
+
+# Create a bar plot with specified colors and legend title
+ggplot(proportions, aes(x = Result_Band, y = Proportion, fill = Result_Band)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(
+    title = "Proportion of On-Time Graduates by Matric Grd12 Math Result Bands",
+    y = "Proportion",
+    x = "Math Result Band",
+    fill = "Result Band"  # Set legend title
+  ) +
+  scale_fill_manual(values = c("0-50" = "sienna1", "50-60" = "lightskyblue", 
+                                "60-70" = "goldenrod1", "70-80" = "darkolivegreen2", 
+                                "80-90" = "pink", "90-100" = "honeydew2")) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 0.6)) +  # Set limits to 0 and 1
+  theme_minimal() +
+  geom_text(aes(label = round(Proportion*100, 1)), vjust = -0.5, size = 3)
+
+```
+```{r}
+# Barplots for NBT results bands
+result_bands <- seq(0, 100, by = 10)
+
+calculate_proportions <- function(data, score_column) {
+  data %>%
+    mutate(Result_Band = cut(
+      !!sym(score_column),
+      breaks = result_bands,
+      labels = sprintf("%d-%d", result_bands[-length(result_bands)], result_bands[-1]),
+      include.lowest = TRUE
+    )) %>%
+    group_by(Result_Band) %>%
+    summarize(Proportion = mean(Binary_outcome == 1, na.rm = TRUE))
+}
+
+proportions_AL <- calculate_proportions(data, "NBT AL Score")
+proportions_Math <- calculate_proportions(data, "NBT Math Score")
+proportions_QL <- calculate_proportions(data, "NBT QL Score")
+
+combined_proportions <- proportions_AL %>%
+  left_join(proportions_Math, by = "Result_Band") %>%
+  left_join(proportions_QL, by = "Result_Band")
+
+colnames(combined_proportions) <- c("Result_Band", "Proportion_AL", "Proportion_Math", "Proportion_QL")
+
+combined_proportions_long <- gather(combined_proportions, key = "Variable", value = "Proportion", -Result_Band)
+combined_proportions_long$Proportion <- combined_proportions_long$Proportion * 100
+
+ggplot(combined_proportions_long, aes(x = Result_Band, y = Proportion, fill = Variable)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  labs(
+    title = "Proportion of On-Time Graduates by NBT Score Bands",
+    y = "Percentage of On-Time Graduates",
+    x = "Result Band",
+    fill = "Score Type"
+  ) +
+  scale_fill_manual(
+    values = c("Proportion_AL" = "darkmagenta", "Proportion_Math" = "mediumseagreen", "Proportion_QL" = "yellow3"),
+    labels = c("NBT AL Score", "NBT Math Score", "NBT QL Score")
+  ) +
+  theme_minimal() 
+
+```
+
+
+```{r}
+# Logistic models
+log_model <- glm(Binary_outcome ~ `NBT Math Score` + `NBT QL Score` + 
+                 `Math Grd12 Fin Rslt` + `Population Group` + FPS2, 
+                 data = data, family = binomial)
+
+log_model2 <- glm(Binary_outcome ~ `NBT Math Score`, 
+                 data = data, family = binomial)
+
+summary(log_model)
+summary(log_model2)
+
+```
+
+```{r}
+# MODEL BUILDING --------------------------------------------------------------
+library(VGAM)
+
+# Removing outcomes with Nan
+dataMULTINOM <- data[!is.na(data$outcome), ]
+
+dataframe <- data.frame(
+    decant_or_not = dataMULTINOM$decant_or_not,
+    Population_Group = dataMULTINOM$`Population Group`,
+    NBT_AL_Score = dataMULTINOM$`NBT AL Score`,
+    NBT_QL_Score = dataMULTINOM$`NBT QL Score`,
+    NBT_Math_Score = dataMULTINOM$`NBT Math Score`,
+    Math_Grd12_Fin_Rslt = dataMULTINOM$`Math Grd12 Fin Rslt`,
+    FPS2 = dataMULTINOM$FPS2,
+    pass_or_fail_mam = dataMULTINOM$pass_or_fail_mam,
+    outcome = dataMULTINOM$outcome,
+    Binary_outcome = dataMULTINOM$Binary_outcome
+)
+
+dataframe <- dataframe[complete.cases(dataframe), ]
+
+dataframe$decant_or_not <- as.factor(dataframe$decant_or_not)
+dataframe$Population_Group <- as.factor(dataframe$Population_Group)
+dataframe$pass_or_fail_mam <- as.factor(dataframe$pass_or_fail_mam)
+dataframe$outcome <- as.factor(dataframe$outcome)
+dataframe$Binary_outcome <- as.factor(dataframe$Binary_outcome)
+
+dataframe <- dataframe %>%
+  mutate(Population_Group = recode(Population_Group, 
+                                    "NA/Unknown" = "Other",
+                                    "NS" = "Other",
+                                    "Other" = "Other"))
+
+# Training and test data
+set.seed(42)
+train <- sample(1:nrow(dataframe), 0.8*nrow(dataframe))
+
+train_data <- dataframe[train,]
+test_data  <- dataframe[-train,]
+
+# Set consistent levels for Population_Group variable
+consistent_levels <- c("White", "Indian", "Coloured", "NA/Unknown", "Black", "Chinese", "NS")
+
+# Remove "Other" level from Population_Group in test_data
+test_data$Population_Group <- factor(test_data$Population_Group, levels = consistent_levels)
+test_data$Population_Group <- test_data$Population_Group[!test_data$Population_Group %in% "Other"]
+
+```
+
+```{r}
+# L1 regularisation
+x <- train_data[,-c(9,10)]
+testx <- test_data[,-c(9,10)]
+x$Population_Group <- as.factor(x$Population_Group)
+x$pass_or_fail_mam <- as.factor(x$pass_or_fail_mam)
+x$decant_or_not    <- as.factor(as.character(x$decant_or_not))
+x$NBT_AL_Score     <- as.numeric(as.character(x$NBT_AL_Score))
+x$NBT_QL_Score     <- as.numeric(as.character(x$NBT_QL_Score))
+x$NBT_Math_Score   <- as.numeric(as.character(x$NBT_Math_Score))
+x$Math_Grd12_Fin_Rslt <- as.numeric(as.character(x$Math_Grd12_Fin_Rslt))
+x$FPS2            <- as.numeric(as.character(x$FPS2))
+x_matrix           <- as.matrix(x)
+
+encoded_x <- model.matrix(~ . - 1, data = x)
+encoded_textx <- model.matrix(~ . - 1, data = testx)
+
+y <- train_data[,10]
+y <- as.numeric(y)
+
+lasso <- glmnet(x, y, alpha = 1, standardize = T)
+
+lasso_cv <- cv.glmnet(as.matrix(encoded_x), y, alpha = 1, nfolds = 10, type.measure = 'class', family = "binomial")
+round(coef(lasso_cv, s = 'lambda.1se'), 3)
+
+optimal_lambda <- lasso_cv$lambda.min
+
+optimal_lasso <- glmnet(x = as.matrix(encoded_x), y = y, alpha = 1, lambda = optimal_lambda)
+
+# Evaluating
+probs_lasso <- predict(optimal_lasso, newx = as.matrix(encoded_x), s = optimal_lambda, type = "response")
+
+predicted_classes <- ifelse(probs_lasso >= 0.5, 1, 0)
+
+y_true <- test_data$Binary_outcome
+y_scores <- probs_lasso
+
+preds <- ifelse(y_scores > 0.5, 1, 0)
+preds <- as.factor(preds)
+
+Q2y_vector <- matrix(y_true, ncol = 1) # Because dimensions were diff
+Q2y_factor <- factor(Q2y_vector)
+
+conf_train <- confusionMatrix(preds, Q2y_factor)
+conf_train <- conf_train$table 
+
+TN <- conf_train[1, 1]
+FP <- conf_train[1, 2]
+FN <- conf_train[2, 1]
+TP <- conf_train[2, 2]
+
+misclassification_rate <- (FP + FN) / sum(conf_train)
+sensitivity <- TP / (TP + FN)
+specificity <- TN / (TN + FP)
+accuracy <- (TP + TN) / sum(conf_train)
+
+Q2y_factor <- factor(Q2y_vector, levels = c(1, 0))
+roc_obj <- roc(as.numeric(Q2y_factor), as.numeric(y_scores))
+plot(roc_obj, main = "ROC Curve", col = "blue", lwd = 2)
+abline(a = 0, b = 1, col = "gray", lwd = 1, lty = 2)
+roc_obj$auc
+
+
+
+roc_obj <- roc(as.numeric(Q2y_factor) - 1, as.numeric(y_scores))
+
+# Plot ROC curve
+plot(roc_obj, main = "ROC Curve", col = "blue", lwd = 2)
+
+
+
+prediction.object <- prediction(fitted(lasso_cv), labels = y)
+roc = performance(prediction.object,"tpr","fpr") #tpr / fpr : true / false positive rate
+
+
+#roc_obj <- roc(as.numeric(y_true), as.numeric(preds))
+#auc_value <- auc(roc_obj)
+```
+
+
+
+```{r}
+# Fitting the multinomial model
+
+# FULL MODEL
+multinomTRAIN <- vglm(outcome ~ decant_or_not + Population_Group + 
+                       NBT_AL_Score + NBT_QL_Score + NBT_Math_Score + 
+                       FPS2 + pass_or_fail_mam + Math_Grd12_Fin_Rslt, 
+                       family = multinomial, data = train_data)
+
+summary(multinomTRAIN)
+
+pred_classesMULTINOM <- predict(multinomTRAIN, newdata = test_data, type = "response")
+
+# Subset test_data to include only common rows
+test_dataMULTINOM <- test_data[rownames(test_data) %in% rownames(pred_classesMULTINOM), ]
+
+pred_classes <- c("min", "min1", "min2", "min2+")[max.col(pred_classesMULTINOM)]
+
+# Confusion Matrix
+conf_matrix <- table(pred_classes, test_dataMULTINOM$outcome) # the rows represent the actual classes
+
+# The predictions that were correct
+accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+
+# The true positives/recall (min where min was)
+sensitivity <- conf_matrix["min", "min"] / sum(conf_matrix["min", ])
+
+# where the predicted class is not "min" and the actual class is also not "min"
+specificity <- (conf_matrix["min1", "min1"] + conf_matrix["min2", "min2"] + conf_matrix["min2+", "min2+"]) / sum(conf_matrix[, "min1"] + conf_matrix[, "min2"] + conf_matrix[, "min2+"] )
+
+```
+
+```{r}
+# Forward selection multinomial
+
+# MODEL A
+multinomA <- vglm(outcome ~ Population_Group, 
+                  family = multinomial, data = train_data) 
+summary(multinomA)
+
+# MODEL B
+multinomB <- vglm(outcome ~ decant_or_not + Population_Group, 
+                  family = multinomial, data = train_data) 
+
+lrtest(multinomB, multinomA)
+
+# MODEL C
+multinomC <- vglm(outcome ~ Population_Group + NBT_AL_Score, 
+                  family = multinomial, data = train_data) 
+
+lrtest(multinomC, multinomA)
+
+# MODEL D
+multinomD <- vglm(outcome ~ Population_Group + FPS2, 
+                  family = multinomial, data = train_data) # Remove NBT QL only
+
+lrtest(multinomD, multinomA)
+
+# MODEL E
+multinomE <- vglm(outcome ~ Population_Group + NBT_Math_Score, 
+                  family = multinomial, data = train_data) 
+
+lrtest(multinomE, multinomA)
+
+# MODEL F
+multinomF <- vglm(outcome ~ Population_Group + NBT_Math_Score + NBT_QL_Score, 
+                  family = multinomial, data = train_data) 
+
+lrtest(multinomF, multinomE)
+
+# MODEL G
+multinomG <- vglm(outcome ~ Population_Group + NBT_Math_Score + pass_or_fail_mam, 
+                  family = multinomial, data = train_data) 
+
+lrtest(multinomG, multinomE)
+
+# MODEL H
+multinomH <- vglm(outcome ~ Population_Group + NBT_Math_Score + pass_or_fail_mam 
+                  + Math_Grd12_Fin_Rslt, family = multinomial, data = train_data) 
+
+lrtest(multinomH, multinomG)
+
+```
+
+
+
+```{r}
+# Multinomial with only the significant variables
+
+multinomSig <- vglm(outcome ~ Population_Group + NBT_Math_Score + pass_or_fail_mam 
+                    + Math_Grd12_Fin_Rslt, family = multinomial, data = train_data)
+
+summary(multinomSig)
+
+pred_classesMULTINOM <- predict(multinomSig, newdata = test_data, type = "response")
+
+# Subset test_data to include only common rows
+test_dataMULTINOM <- test_data[rownames(test_data) %in% rownames(pred_classesMULTINOM), ]
+
+pred_classesMULTINOM <- c("min", "min1", "min2", "min2+")[max.col(pred_classesMULTINOM[, c("min", "min1", "min2", "min2+")])]
+
+# Confusion Matrix
+conf_matrix <- table(pred_classesMULTINOM, test_dataMULTINOM$outcome) # the rows represent the actual classes
+
+# The predictions that were correct
+accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+
+# The true positives/recall (min where min was)
+sensitivity <- conf_matrix["min", "min"] / sum(conf_matrix["min", ])
+
+# Calculate specificity without considering "min2+"
+specificity <- (conf_matrix["min1", "min1"] + conf_matrix["min2", "min2"]) /
+               sum(conf_matrix["min1", ] + conf_matrix["min2", ])
+
+
+```
+
+```{r}
+# Interaction in multinomial model
+
+# INT MODEL 1
+multi_int1 <- vglm(outcome ~ Population_Group + NBT_Math_Score + pass_or_fail_mam 
+                    + Math_Grd12_Fin_Rslt + pass_or_fail_mam*NBT_Math_Score, 
+                   family = multinomial, data = train_data)
+
+lrtest(multi_int1, multinomSig)
+
+# INT MODEL 2
+multi_int2 <- vglm(outcome ~ Population_Group + NBT_Math_Score + pass_or_fail_mam 
+                    + Math_Grd12_Fin_Rslt + pass_or_fail_mam*Population_Group, 
+                   family = multinomial, data = train_data)
+
+lrtest(multi_int2, multinomSig)
+
+# INT MODEL 3
+multi_int3 <- vglm(outcome ~ Population_Group + NBT_Math_Score + pass_or_fail_mam 
+                    + Math_Grd12_Fin_Rslt + pass_or_fail_mam*Math_Grd12_Fin_Rslt, 
+                   family = multinomial, data = train_data)
+
+lrtest(multi_int3, multinomSig)
+
+# INT MODEL 4
+multi_int4 <- vglm(outcome ~ Population_Group + NBT_Math_Score + pass_or_fail_mam 
+                    + Math_Grd12_Fin_Rslt + Population_Group*Math_Grd12_Fin_Rslt, 
+                   family = multinomial, data = train_data)
+
+lrtest(multi_int4, multinomSig)
+
+# INT Model 5
+multi_int5 <- vglm(outcome ~ Population_Group + NBT_Math_Score + pass_or_fail_mam 
+                    + Math_Grd12_Fin_Rslt + NBT_Math_Score*Population_Group, 
+                   family = multinomial, data = train_data)
+
+lrtest(multi_int5, multinomSig)
+
+# INT Model 6
+multi_int6 <- vglm(outcome ~ Population_Group + NBT_Math_Score + pass_or_fail_mam 
+                    + Math_Grd12_Fin_Rslt + NBT_Math_Score*Math_Grd12_Fin_Rslt, 
+                   family = multinomial, data = train_data)
+
+lrtest(multi_int6, multinomSig)
+
+```
+
+
+
+
+```{r}
+# Fitting a Binary Logistic Regression Model
+
+# FULL BINARY MODEL 
+binaryTRAIN <- glm(Binary_outcome ~ decant_or_not + Population_Group + 
+                       NBT_AL_Score + NBT_QL_Score + NBT_Math_Score + 
+                       FPS2 + pass_or_fail_mam + Math_Grd12_Fin_Rslt, 
+                       family = binomial, data = train_data)
+
+summary(binaryTRAIN)
+
+pred_classesBIN <- predict(binaryTRAIN, newdata = test_data, type = "response")
+threshold <- 0.5
+pred_classesBIN <- ifelse(pred_classesBIN > threshold, 1, 0)
+
+# Confusion Matrix
+conf_matrix <- table(pred_classesBIN, test_data$Binary_outcome) # the rows represent the actual classes
+
+# The predictions that were correct
+accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+
+# Sensitivity/True Positive Rate/Recall)
+sensitivity <- conf_matrix[2, 2] / sum(conf_matrix[2, ])
+
+# Specificity or True Negative Rate
+specificity <- conf_matrix[1, 1] / sum(conf_matrix[1, ])
+
+# ROC Curve
+prediction.object <- prediction(fitted(modelBinSig), labels = train_data$Binary_outcome)
+roc = performance(prediction.object,"tpr","fpr") #tpr / fpr : true / false positive rate
+plot(roc, colour = "lightskyblue")
+abline(a = 0, b = 1, col = "sienna1") 
+
+auc <- performance(prediction.object, measure = "auc")
+auc_value <- as.numeric(auc@y.values)
+```
+
+```{r}
+# BACKWARDS SELECTION
+binarySel1 <- glm(Binary_outcome ~ Population_Group + decant_or_not + 
+                  NBT_QL_Score + Math_Grd12_Fin_Rslt+ NBT_Math_Score + FPS2 + pass_or_fail_mam, 
+                  family = binomial, data = train_data) # removed NBT AL
+
+summary(binarySel1)
+
+binarySel2 <- glm(Binary_outcome ~ Population_Group + decant_or_not + 
+                  NBT_QL_Score + Math_Grd12_Fin_Rslt+ NBT_Math_Score + pass_or_fail_mam, 
+                       family = binomial, data = train_data) # removed NBT_AL_Score
+
+summary(binarySel2)
+
+binarySel3 <- glm(Binary_outcome ~ Population_Group + decant_or_not + 
+                  Math_Grd12_Fin_Rslt+ NBT_Math_Score + pass_or_fail_mam, family = binomial, 
+                  data = train_data) # removed FPS
+
+summary(binarySel3)
+
+binarySel4 <- glm(Binary_outcome ~ Population_Group + 
+                  Math_Grd12_Fin_Rslt+ NBT_Math_Score + pass_or_fail_mam, family = binomial, 
+                  data = train_data) # removed NBT_QL_Score
+
+summary(binarySel4)
+
+```
+
+
+
+```{r}
+# BINARY MODEL WITH SIGNIFICANT VARS ONLY
+
+modelBinSig <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + 
+                     pass_or_fail_mam + Math_Grd12_Fin_Rslt, family = binomial, data = train_data)
+
+summary(modelBinSig)
+
+pred_classesBIN <- predict(modelBinSig, newdata = test_data, type = "response")
+threshold <- 0.5
+pred_classesBIN <- ifelse(pred_classesBIN > threshold, 1, 0)
+
+# Confusion Matrix
+conf_matrix <- table(pred_classesBIN, test_data$Binary_outcome) # the rows represent the actual classes
+
+# The predictions that were correct
+accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+
+# Sensitivity/True Positive Rate/Recall)
+sensitivity <- conf_matrix[2, 2] / sum(conf_matrix[2, ])
+
+# Specificity or True Negative Rate
+specificity <- conf_matrix[1, 1] / sum(conf_matrix[1, ])
+
+# ROC Curve
+prediction.object <- prediction(fitted(modelBinSig), labels = train_data$Binary_outcome)
+roc = performance(prediction.object,"tpr","fpr") #tpr / fpr : true / false positive rate
+plot(roc, colour = "lightskyblue")
+abline(a = 0, b = 1, col = "sienna1") 
+
+auc <- performance(prediction.object, measure = "auc")
+auc_value <- as.numeric(auc@y.values)
+
+```
+
+```{r}
+# BINARY MODEL WITH SIGNIFICANT VARS AND INTERACTION
+
+modelBinSigInt1 <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + 
+                       pass_or_fail_mam + Math_Grd12_Fin_Rslt + NBT_Math_Score*pass_or_fail_mam, 
+                       family = binomial, data = train_data)
+
+summary(modelBinSigInt1)
+
+modelBinSigInt2 <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + Math_Grd12_Fin_Rslt +
+                       pass_or_fail_mam + Population_Group*pass_or_fail_mam, 
+                       family = binomial, data = train_data)
+
+summary(modelBinSigInt2)
+
+modelBinSigInt3 <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + Math_Grd12_Fin_Rslt +
+                       pass_or_fail_mam + Math_Grd12_Fin_Rslt*pass_or_fail_mam, 
+                       family = binomial, data = train_data)
+
+summary(modelBinSigInt3)
+
+modelBinSigInt4 <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + Math_Grd12_Fin_Rslt +
+                       pass_or_fail_mam + Population_Group*Math_Grd12_Fin_Rslt, 
+                       family = binomial, data = train_data)
+
+summary(modelBinSigInt4)
+
+modelBinSigInt5 <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + Math_Grd12_Fin_Rslt +
+                       pass_or_fail_mam + Population_Group*NBT_Math_Score, 
+                       family = binomial, data = train_data)
+
+summary(modelBinSigInt5)
+
+modelBinSigInt6 <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + Math_Grd12_Fin_Rslt +
+                       pass_or_fail_mam + Math_Grd12_Fin_Rslt*NBT_Math_Score, 
+                       family = binomial, data = train_data)
+
+summary(modelBinSigInt6)
+
+```
+
+```{r}
+# FINAL 3 BINARY MODELS
+
+# MODEL 1
+modelBinFin1 <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + Math_Grd12_Fin_Rslt + pass_or_fail_mam + pass_or_fail_mam*NBT_Math_Score , 
+                       family = binomial, data = train_data)
+
+summary(modelBinFin1)
+
+pred_classesBIN <- predict(modelBinFin1, newdata = test_data, type = "response")
+threshold <- 0.5
+pred_classesBIN <- ifelse(pred_classesBIN > threshold, 1, 0)
+
+# Confusion Matrix
+conf_matrix <- table(pred_classesBIN, test_data$Binary_outcome) # the rows represent the actual classes
+
+# The predictions that were correct
+accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+
+# Sensitivity/True Positive Rate/Recall)
+sensitivity <- conf_matrix[2, 2] / sum(conf_matrix[2, ])
+
+# Specificity or True Negative Rate
+specificity <- conf_matrix[1, 1] / sum(conf_matrix[1, ])
+
+# ROC Curve
+prediction.object <- prediction(fitted(modelBinFin), labels = train_data$Binary_outcome)
+roc = performance(prediction.object,"tpr","fpr") #tpr / fpr : true / false positive rate
+plot(roc, colour = "lightskyblue")
+abline(a = 0, b = 1, col = "sienna1") 
+
+auc <- performance(prediction.object, measure = "auc")
+auc_value <- as.numeric(auc@y.values)
+
+```
+
+```{r}
+# MODEL 2
+modelBinFin2 <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + Math_Grd12_Fin_Rslt + pass_or_fail_mam + pass_or_fail_mam*NBT_Math_Score + Math_Grd12_Fin_Rslt*NBT_Math_Score, 
+                       family = binomial, data = train_data)
+
+summary(modelBinFin2)
+
+pred_classesBIN <- predict(modelBinFin2, newdata = test_data, type = "response")
+threshold <- 0.5
+pred_classesBIN <- ifelse(pred_classesBIN > threshold, 1, 0)
+
+# Confusion Matrix
+conf_matrix <- table(pred_classesBIN, test_data$Binary_outcome) # the rows represent the actual classes
+
+# The predictions that were correct
+accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+
+# Sensitivity/True Positive Rate/Recall)
+sensitivity <- conf_matrix[2, 2] / sum(conf_matrix[2, ])
+
+# Specificity or True Negative Rate
+specificity <- conf_matrix[1, 1] / sum(conf_matrix[1, ])
+
+# ROC Curve
+prediction.object <- prediction(fitted(modelBinFin), labels = train_data$Binary_outcome)
+roc = performance(prediction.object,"tpr","fpr") #tpr / fpr : true / false positive rate
+plot(roc, colour = "lightskyblue")
+abline(a = 0, b = 1, col = "sienna1") 
+
+auc <- performance(prediction.object, measure = "auc")
+auc_value <- as.numeric(auc@y.values)
+
+```
+
+```{r}
+# MODEL 3
+modelBinFin3 <- glm(Binary_outcome ~ Population_Group + NBT_Math_Score + Math_Grd12_Fin_Rslt + pass_or_fail_mam + Math_Grd12_Fin_Rslt*NBT_Math_Score, 
+                       family = binomial, data = train_data)
+
+summary(modelBinFin3)
+
+pred_classesBIN <- predict(modelBinFin3, newdata = test_data, type = "response")
+threshold <- 0.5
+pred_classesBIN <- ifelse(pred_classesBIN > threshold, 1, 0)
+
+# Confusion Matrix
+conf_matrix <- table(pred_classesBIN, test_data$Binary_outcome) # the rows represent the actual classes
+
+# The predictions that were correct
+accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+
+# Sensitivity/True Positive Rate/Recall)
+sensitivity <- conf_matrix[2, 2] / sum(conf_matrix[2, ])
+
+# Specificity or True Negative Rate
+specificity <- conf_matrix[1, 1] / sum(conf_matrix[1, ])
+
+# ROC Curve
+prediction.object <- prediction(fitted(modelBinFin), labels = train_data$Binary_outcome)
+roc = performance(prediction.object,"tpr","fpr") #tpr / fpr : true / false positive rate
+plot(roc, colour = "lightskyblue")
+abline(a = 0, b = 1, col = "sienna1") 
+
+auc <- performance(prediction.object, measure = "auc")
+auc_value <- as.numeric(auc@y.values)
+
+```
+
+
+
+
+
+
+```{r}
+# # FPS EDA: Bar chart showing props of graduates 
+# 
+# Data <- data.frame(
+#   Factor = c("Without Disadvantage", "With Disadvantage"),
+#   Admission_Proportion = c(prop_adv, prop_disadv),
+#   Graduation_Rate = c(grads_adv, grads_disadv)
+# )
+# 
+# ggplot(Data, aes(x = Factor)) +
+#   geom_bar(aes(y = Admission_Proportion, fill = "Admission Proportion"), stat = "identity") +
+#   geom_bar(aes(y = Graduation_Rate, fill = "Graduation Rate"), stat = "identity") +
+#   scale_fill_manual(
+#     values = c("Admission Proportion" = "thistle", "Graduation Rate" = "khaki1"),
+#     guide = "legend"
+#   ) +
+#   labs(
+#     title = "Admission Disadvantage Proportions & Graduation Rates",
+#     y = "Percentage (%)",
+#     x = "Admission Factor",
+#     fill = "Legend"
+#   ) +
+#   theme_minimal()
+```
+
+```{r}
+# # MULTINOMIAL MODEL EVALUATION -----------------------------------------------------------
+# response_levels <- levels(dataframe$outcome)
+# 
+# predicted_classes <- predict(model_multinom, newdata = dataframe, type = "response")
+# predicted_classes <- colnames(predicted_classes)[apply(predicted_classes, 1, which.max)]
+# 
+# # Confusion Matrix
+# conf_matrix <- table(dataframe$outcome, predicted_classes) # the rows represent the actual classes
+# accuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+
+```
